@@ -53,38 +53,66 @@ static int raincall_command_is(const char *arg, size_t len, const char *cmd) {
     return len == cmd_len && !strncasecmp(arg, cmd, len);
 }
 
-static int raincall_command_is_denylisted(int argc, const char **argv, size_t *argvlen) {
+static const char *raincall_command_deny_reason(int argc, const char **argv, size_t *argvlen) {
     UNUSED(argc);
 
-    if (argvlen[0] >= 5 && !strncasecmp(argv[0], "RAIN.", 5)) return 1;
+    if (argvlen[0] >= 5 && !strncasecmp(argv[0], "RAIN.", 5)) {
+        return "recursive Rain-Call commands are not allowed";
+    }
 
-    return raincall_command_is(argv[0], argvlen[0], "EVAL") ||
-           raincall_command_is(argv[0], argvlen[0], "EVALSHA") ||
-           raincall_command_is(argv[0], argvlen[0], "SCRIPT") ||
-           raincall_command_is(argv[0], argvlen[0], "FUNCTION") ||
-           raincall_command_is(argv[0], argvlen[0], "FCALL") ||
-           raincall_command_is(argv[0], argvlen[0], "FCALL_RO") ||
-           raincall_command_is(argv[0], argvlen[0], "MULTI") ||
-           raincall_command_is(argv[0], argvlen[0], "EXEC") ||
-           raincall_command_is(argv[0], argvlen[0], "WATCH") ||
-           raincall_command_is(argv[0], argvlen[0], "DISCARD") ||
-           raincall_command_is(argv[0], argvlen[0], "UNWATCH") ||
-           raincall_command_is(argv[0], argvlen[0], "SUBSCRIBE") ||
-           raincall_command_is(argv[0], argvlen[0], "PSUBSCRIBE") ||
-           raincall_command_is(argv[0], argvlen[0], "SSUBSCRIBE") ||
-           raincall_command_is(argv[0], argvlen[0], "BLPOP") ||
-           raincall_command_is(argv[0], argvlen[0], "BRPOP") ||
-           raincall_command_is(argv[0], argvlen[0], "BRPOPLPUSH") ||
-           raincall_command_is(argv[0], argvlen[0], "BZPOPMIN") ||
-           raincall_command_is(argv[0], argvlen[0], "BZPOPMAX") ||
-           raincall_command_is(argv[0], argvlen[0], "XREAD") ||
-           raincall_command_is(argv[0], argvlen[0], "CLIENT") ||
-           raincall_command_is(argv[0], argvlen[0], "CONFIG") ||
-           raincall_command_is(argv[0], argvlen[0], "SHUTDOWN") ||
-           raincall_command_is(argv[0], argvlen[0], "DEBUG") ||
-           raincall_command_is(argv[0], argvlen[0], "MODULE") ||
-           raincall_command_is(argv[0], argvlen[0], "AUTH") ||
-           raincall_command_is(argv[0], argvlen[0], "SELECT");
+    if (raincall_command_is(argv[0], argvlen[0], "EVAL") ||
+        raincall_command_is(argv[0], argvlen[0], "EVALSHA") ||
+        raincall_command_is(argv[0], argvlen[0], "SCRIPT") ||
+        raincall_command_is(argv[0], argvlen[0], "FUNCTION") ||
+        raincall_command_is(argv[0], argvlen[0], "FCALL") ||
+        raincall_command_is(argv[0], argvlen[0], "FCALL_RO")) {
+        return "scripting commands are not allowed";
+    }
+
+    if (raincall_command_is(argv[0], argvlen[0], "MULTI") ||
+        raincall_command_is(argv[0], argvlen[0], "EXEC") ||
+        raincall_command_is(argv[0], argvlen[0], "WATCH") ||
+        raincall_command_is(argv[0], argvlen[0], "DISCARD") ||
+        raincall_command_is(argv[0], argvlen[0], "UNWATCH")) {
+        return "transaction commands are not allowed";
+    }
+
+    if (raincall_command_is(argv[0], argvlen[0], "SUBSCRIBE") ||
+        raincall_command_is(argv[0], argvlen[0], "PSUBSCRIBE") ||
+        raincall_command_is(argv[0], argvlen[0], "SSUBSCRIBE")) {
+        return "pub/sub commands are not allowed";
+    }
+
+    if (raincall_command_is(argv[0], argvlen[0], "BLPOP") ||
+        raincall_command_is(argv[0], argvlen[0], "BRPOP") ||
+        raincall_command_is(argv[0], argvlen[0], "BRPOPLPUSH") ||
+        raincall_command_is(argv[0], argvlen[0], "BZPOPMIN") ||
+        raincall_command_is(argv[0], argvlen[0], "BZPOPMAX") ||
+        raincall_command_is(argv[0], argvlen[0], "XREAD")) {
+        return "blocking commands are not allowed";
+    }
+
+    if (raincall_command_is(argv[0], argvlen[0], "CLIENT") ||
+        raincall_command_is(argv[0], argvlen[0], "CONFIG") ||
+        raincall_command_is(argv[0], argvlen[0], "SHUTDOWN") ||
+        raincall_command_is(argv[0], argvlen[0], "DEBUG") ||
+        raincall_command_is(argv[0], argvlen[0], "MODULE") ||
+        raincall_command_is(argv[0], argvlen[0], "AUTH") ||
+        raincall_command_is(argv[0], argvlen[0], "SELECT")) {
+        return "connection, module, or administrative commands are not allowed";
+    }
+
+    return NULL;
+}
+
+static const char *raincall_command_flag_deny_reason(uint64_t cmd_flags) {
+    if (cmd_flags & CMD_NOSCRIPT) return "commands marked NOSCRIPT are not allowed";
+    if (cmd_flags & CMD_BLOCKING) return "blocking commands are not allowed";
+    if (cmd_flags & CMD_ADMIN) return "administrative commands are not allowed";
+    if (cmd_flags & CMD_PUBSUB) return "pub/sub commands are not allowed";
+    if (cmd_flags & CMD_NO_MULTI) return "commands marked NO_MULTI are not allowed";
+    if (cmd_flags & CMD_INTERNAL) return "internal Redis commands are not allowed";
+    return NULL;
 }
 
 static int raincall_create_argv(int argc, const char **argv, size_t *argvlen,
@@ -270,8 +298,10 @@ static int raincall_inprocess_call(raincall_Backend *base, int argc, const char 
         *out = raincall_reply_error("RAIN.CALL: expected command name");
         return *out != NULL ? 0 : raincall_inprocess_error(backend, "out of memory");
     }
-    if (raincall_command_is_denylisted(argc, argv, argvlen)) {
-        *out = raincall_reply_error("command is not allowed by the in-process v0 backend");
+
+    const char *deny_reason = raincall_command_deny_reason(argc, argv, argvlen);
+    if (deny_reason != NULL) {
+        *out = raincall_reply_error(deny_reason);
         return *out != NULL ? 0 : raincall_inprocess_error(backend, "out of memory");
     }
 
@@ -302,8 +332,9 @@ static int raincall_inprocess_call(raincall_Backend *base, int argc, const char 
     }
 
     uint64_t cmd_flags = getCommandFlags(c);
-    if (cmd_flags & (CMD_NOSCRIPT | CMD_BLOCKING | CMD_ADMIN | CMD_PUBSUB)) {
-        *out = raincall_reply_error("command is not allowed by the in-process v0 backend");
+    deny_reason = raincall_command_flag_deny_reason(cmd_flags);
+    if (deny_reason != NULL) {
+        *out = raincall_reply_error(deny_reason);
         freeClient(c);
         return *out != NULL ? 0 : raincall_inprocess_error(backend, "out of memory");
     }
