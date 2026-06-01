@@ -1,0 +1,173 @@
+# Rain-Call Boundary Design
+
+This is a living design note, not a frozen specification.
+
+Rain-Call defines two native boundaries:
+
+```text
+RAIN.FALL
+  Redis protocol -> Moonquakes
+
+RAIN.CALL
+  Moonquakes -> Redis command execution
+```
+
+`RAIN.CALL` is implemented through a backend interface:
+
+```text
+RAIN.CALL(cmd, ...)
+  -> raincall_Backend.call()
+  -> raincall_Reply
+  -> Moonquakes Lua value
+```
+
+Backends do not push directly onto the Moonquakes stack. Every backend returns `raincall_Reply`, and the common Rain-Call layer converts that reply to Lua.
+
+## Backends
+
+Rain-Call currently has two Redis command backends:
+
+```text
+TCP backend
+  hiredis redisReply
+  -> raincall_Reply
+  -> Moonquakes Lua value
+
+in-process backend
+  Redis internal client reply buffer
+  -> CallReply
+  -> raincall_Reply
+  -> Moonquakes Lua value
+```
+
+The TCP backend is for standalone Moonquakes development and external Redis targets.
+
+The in-process backend is for the Redis fork. It executes commands through an isolated internal Redis client and must not reuse the outer Redis client context.
+
+## Reply Conversion
+
+The current conversion target is:
+
+```text
+Redis status        -> Lua string
+Redis string        -> Lua string
+Redis nil / null    -> Lua nil
+Redis integer       -> Lua integer
+Redis double        -> Lua number
+Redis boolean       -> Lua boolean
+Redis array         -> Lua array table
+Redis set           -> Lua array table, order is not semantic
+Redis push          -> Lua array table
+Redis attribute     -> Lua array table
+Redis map           -> Lua array of { key = ..., value = ... } pairs
+Redis verbatim      -> Lua string
+Redis bignum        -> Lua string
+Redis error         -> Lua error
+```
+
+`Redis error -> Lua error` is intentional. `RAIN.CALL` should not make Redis command failures look like normal values by default.
+
+## Map Representation
+
+Redis maps are represented as a Lua array of pair tables:
+
+```lua
+{
+  { key = "server", value = "redis" },
+  { key = "proto", value = 3 },
+}
+```
+
+This is deliberate for now.
+
+Moonquakes currently has indexed table writes and field writes in the C API:
+
+```c
+mq_seti(L, table_index, n);
+mq_setfield(L, table_index, "field");
+```
+
+It does not yet have a general table assignment API suitable for arbitrary Lua keys:
+
+```c
+mq_settable(...)
+```
+
+Until that exists, pair arrays preserve map order and avoid inventing lossy string-key behavior.
+
+## Error Behavior
+
+Redis error replies become Lua errors.
+
+Example:
+
+```lua
+RAIN.CALL("INCR", "not-an-integer")
+-- raises a Lua error with the Redis error text
+```
+
+This keeps `RAIN.CALL` close to Redis' `redis.call(...)` failure behavior, while remaining Rain-Call-native.
+
+A future `RAIN.PCALL` may return errors as values, but it is not part of the current surface.
+
+## In-Process Command Policy
+
+The in-process backend uses an isolated internal client:
+
+```text
+RAIN.CALL(cmd, ...)
+  -> internal Redis client
+  -> lookupCommand / policy checks
+  -> call()
+  -> capture RESP reply
+  -> CallReply
+  -> raincall_Reply
+  -> Lua value
+```
+
+The v0 policy rejects:
+
+```text
+recursive Rain-Call commands
+Redis scripting commands
+transactions
+blocking commands
+pub/sub commands
+administrative commands
+connection management
+module commands
+authentication commands
+database selection
+internal Redis commands
+commands marked NOSCRIPT
+commands marked NO_MULTI
+commands marked BLOCKING
+commands marked ADMIN
+commands marked PUBSUB
+```
+
+Command policy is enforced before Redis command execution.
+
+## Open Questions
+
+These are intentionally not fixed yet:
+
+- Should Redis maps become keyed Lua tables after Moonquakes gains `mq_settable`?
+- Should verbatim strings become tagged Lua tables with format metadata?
+- Should bignums become tagged Lua tables instead of strings?
+- Should RESP3 attributes be preserved separately instead of represented as array-like data?
+- Should RESP3 push replies be accepted through `RAIN.CALL`, ignored, or rejected?
+- Should a future `RAIN.PCALL` return Redis errors as structured values?
+
+## Current Bias
+
+Favor simple, predictable Lua values first.
+
+Do not preserve every RESP3 semantic until a concrete Rain-Call use case needs it. The immediate goal is command execution through a stable host boundary:
+
+```text
+RAIN.CALL(cmd, ...)
+  -> backend
+  -> raincall_Reply
+  -> Lua value
+```
