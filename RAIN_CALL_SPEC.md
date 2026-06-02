@@ -44,6 +44,51 @@ The TCP backend is for standalone Moonquakes development and external Redis targ
 
 The in-process backend is for the Redis fork. It executes commands through an isolated internal Redis client and must not reuse the outer Redis client context.
 
+## Redis Lua Compatibility
+
+Rain-Call does not preserve Redis Lua 5.1 scripting compatibility by default.
+It defines a Rain-Call-native boundary instead.
+
+| Item | Redis Lua 5.1 | Rain-Call |
+|---|---|---|
+| Redis command | `EVAL`, `EVALSHA` | `RAIN.FALL` |
+| Lua runtime | Lua 5.1 | Moonquakes / Lua 5.4 |
+| Redis call API | `redis.call(...)` | `RAIN.CALL(...)` |
+| Compatibility goal | Redis scripting compatibility | Rain-Call native boundary |
+| Script args | `KEYS`, `ARGV` | source varargs: `...` |
+| Redis execution context | Redis script engine client | isolated internal client backend |
+| Reply path | Redis Lua conversion | `CallReply -> raincall_Reply` |
+| Error behavior | `redis.call` / `redis.pcall` | `RAIN.CALL` only |
+| Original Lua globals | Redis scripting globals | not preserved by default |
+| Lua version semantics | Lua 5.1 | Lua 5.4 |
+
+Reply path:
+
+```text
+Redis Lua 5.1:
+  Redis reply
+  -> Redis Lua conversion
+  -> Lua value
+
+Rain-Call:
+  Redis reply
+  -> CallReply
+  -> raincall_Reply
+  -> Lua value
+```
+
+Error behavior:
+
+```text
+Redis Lua 5.1:
+  redis.call(...) raises
+  redis.pcall(...) returns an error value
+
+Rain-Call:
+  RAIN.CALL(...) raises
+  RAIN.PCALL does not exist yet
+```
+
 ## Reply Conversion
 
 The current conversion target is:

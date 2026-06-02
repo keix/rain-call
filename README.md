@@ -1,6 +1,6 @@
 # Rain-Call
 
-Rain-Call is an experimental Redis fork powered by Moonquakes, a Lua 5.4
+Rain-Call is an experimental Redis fork powered by [Moonquakes](https://github.com/keix/moonquakes), a Lua 5.4
 runtime.
 
 It explores a new command boundary:
