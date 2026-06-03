@@ -23,6 +23,34 @@ RAIN.CALL(cmd, ...)
 
 Backends do not push directly onto the Moonquakes stack. Every backend returns `raincall_Reply`, and the common Rain-Call layer converts that reply to Lua.
 
+## Naming Convention
+
+Rain-Call follows the Lua C API naming convention. This puts Rain-Call in the same family as Lua and Moonquakes, so a `raincall_State *R` reads naturally next to a `mq_State *L`.
+
+| Category | Rule | Examples |
+|---|---|---|
+| Types | `raincall_PascalCase` | `raincall_State`, `raincall_Backend`, `raincall_Reply`, `raincall_ReplyType` |
+| Functions | `raincall_snake_case` | `raincall_open`, `raincall_install`, `raincall_install_state`, `raincall_close`, `raincall_reply_free` |
+| Constants and macros | `RAINCALL_UPPER_SNAKE` | `RAINCALL_VERSION`, `RAINCALL_REPLY_STATUS`, `RAINCALL_REPLY_ARRAY` |
+
+The mixed `snake + PascalCase` shape of type names is intentional. It is the same dialect Lua uses for `lua_State` and `lua_CFunction`, and Moonquakes uses for `mq_State`. The prefix marks the namespace; the leading capital marks the type position.
+
+New public types and functions added to `raincall.h` must follow these three rules.
+
+## Command Surface
+
+`RAIN.FALL` is the only Rain-Call source-entry command. It accepts a Lua source body and runs it through Moonquakes:
+
+```text
+RAIN.FALL <lua-source> [arg...]
+```
+
+The script body is identified internally by SHA1 to avoid repeated Lua compilation. This cache is not exposed to the protocol. There is no SHA shortcut form, no `SCRIPT LOAD` equivalent, and no named function registry.
+
+Named-function management (`RAIN.LOAD` / `RAIN.RUN` / `RAIN.DROP` / `RAIN.LIST`) is deferred until a concrete use case appears, typically either client/server bandwidth pressure or replication-as-data.
+
+`RAIN.CALL` remains reserved for the Lua-side Redis command boundary and is not a Redis protocol command.
+
 ## Backends
 
 Rain-Call currently has two Redis command backends:
@@ -46,8 +74,7 @@ The in-process backend is for the Redis fork. It executes commands through an is
 
 ## Redis Lua Compatibility
 
-Rain-Call does not preserve Redis Lua 5.1 scripting compatibility by default.
-It defines a Rain-Call-native boundary instead.
+Rain-Call does not preserve Redis Lua 5.1 scripting compatibility by default. It defines a Rain-Call-native boundary instead.
 
 | Item | Redis Lua 5.1 | Rain-Call |
 |---|---|---|
@@ -203,6 +230,7 @@ These are intentionally not fixed yet:
 - Should RESP3 attributes be preserved separately instead of represented as array-like data?
 - Should RESP3 push replies be accepted through `RAIN.CALL`, ignored, or rejected?
 - Should a future `RAIN.PCALL` return Redis errors as structured values?
+- How should `RAIN.FALL` propagate to AOF and replication: body propagation, effects propagation, or undefined for now?
 
 ## Current Bias
 
