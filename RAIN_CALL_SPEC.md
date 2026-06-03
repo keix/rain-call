@@ -220,6 +220,81 @@ commands marked PUBSUB
 
 Command policy is enforced before Redis command execution.
 
+## Sandbox Policy
+
+`RAIN.FALL` runs user-supplied Lua source. Moonquakes is a neutral Lua 5.4 runtime, so the Rain-Call host is responsible for selecting which Lua 5.4 standard library surface is exposed inside `RAIN.FALL`.
+
+The `mq_` C API is treated as frozen at Lua 5.4 semantics. The policy below is the Rain-Call decision about what the `RAIN.FALL` body can reach.
+
+### Allowed
+
+Exposed unchanged:
+
+```text
+string.*           (full)
+table.*            (full)
+math.*             (except random, randomseed)
+utf8.*             (full)
+coroutine.*        (full)
+string.pack, string.unpack, string.packsize
+table.move
+collectgarbage("collect"), collectgarbage("count")
+assert, error, pcall, xpcall
+ipairs, pairs, next, select, type
+tostring, tonumber
+setmetatable, getmetatable
+rawget, rawset, rawequal, rawlen
+_G, _VERSION
+<close>, <const>, __close and other metamethods
+```
+
+### Host-provided substitutes
+
+Native Lua functions are removed and replaced by Rain-Call host capabilities:
+
+```text
+print                                  -> RAIN.LOG(level, msg)
+math.random, math.randomseed           -> Lua API unchanged, but seeded
+                                          deterministically at RAIN.FALL entry
+os.time, os.clock, os.date, os.difftime -> RAIN.TIME() returning {sec, usec},
+                                          matching the Redis TIME command
+```
+
+### Denied
+
+The corresponding globals are set to `nil` after stdlib initialization:
+
+```text
+io.*                  (file I/O)
+os.execute, os.exit, os.remove, os.rename, os.tmpname,
+os.getenv, os.setlocale
+debug.*               (introspection, hook installation)
+package.*             (loadlib, path, cpath, preload, searchers)
+require
+loadfile, dofile
+load, loadstring
+collectgarbage("stop" | "restart" | "step" | "setpause" |
+               "setstepmul" | "isrunning" | "generational" |
+               "incremental")
+warn
+string.dump
+bit32                 (not shipped; Lua 5.4 has native bitwise operators)
+cjson, cmsgpack       (not shipped in v0; revisit after Phase V)
+```
+
+### Rationale
+
+```text
+no file system         io.*, os.execute / remove / rename, loadfile, dofile
+no OS process control  os.exit, os.execute, os.getenv, os.setlocale
+no foreign code load   package.*, require, load, loadstring, string.dump
+no sandbox escape      debug.*, collectgarbage modes
+no nondeterminism      random and time routed through host APIs
+no incidental output   print routed through RAIN.LOG; warn denied
+```
+
+Redis state is the only authoritative side-effect surface for `RAIN.FALL`. Capabilities that bypass Redis state are out of scope.
+
 ## Open Questions
 
 These are intentionally not fixed yet:
