@@ -23,6 +23,34 @@ RAIN.CALL(cmd, ...)
 
 Backends do not push directly onto the Moonquakes stack. Every backend returns `raincall_Reply`, and the common Rain-Call layer converts that reply to Lua.
 
+## Naming Convention
+
+Rain-Call follows the Lua C API naming convention. This puts Rain-Call in the same family as Lua and Moonquakes, so a `raincall_State *R` reads naturally next to a `mq_State *L`.
+
+| Category | Rule | Examples |
+|---|---|---|
+| Types | `raincall_PascalCase` | `raincall_State`, `raincall_Backend`, `raincall_Reply`, `raincall_ReplyType` |
+| Functions | `raincall_snake_case` | `raincall_open`, `raincall_install`, `raincall_install_state`, `raincall_close`, `raincall_reply_free` |
+| Constants and macros | `RAINCALL_UPPER_SNAKE` | `RAINCALL_VERSION`, `RAINCALL_REPLY_STATUS`, `RAINCALL_REPLY_ARRAY` |
+
+The mixed `snake + PascalCase` shape of type names is intentional. It is the same dialect Lua uses for `lua_State` and `lua_CFunction`, and Moonquakes uses for `mq_State`. The prefix marks the namespace; the leading capital marks the type position.
+
+New public types and functions added to `raincall.h` must follow these three rules.
+
+## Command Surface
+
+`RAIN.FALL` is the only Rain-Call source-entry command. It accepts a Lua source body and runs it through Moonquakes:
+
+```text
+RAIN.FALL <lua-source> [arg...]
+```
+
+The script body is identified internally by SHA1 to avoid repeated Lua compilation. This cache is not exposed to the protocol. There is no SHA shortcut form, no `SCRIPT LOAD` equivalent, and no named function registry.
+
+Named-function management (`RAIN.LOAD` / `RAIN.RUN` / `RAIN.DROP` / `RAIN.LIST`) is deferred until a concrete use case appears, typically either client/server bandwidth pressure or replication-as-data.
+
+`RAIN.CALL` remains reserved for the Lua-side Redis command boundary and is not a Redis protocol command.
+
 ## Backends
 
 Rain-Call currently has two Redis command backends:
@@ -46,8 +74,7 @@ The in-process backend is for the Redis fork. It executes commands through an is
 
 ## Redis Lua Compatibility
 
-Rain-Call does not preserve Redis Lua 5.1 scripting compatibility by default.
-It defines a Rain-Call-native boundary instead.
+Rain-Call does not preserve Redis Lua 5.1 scripting compatibility by default. It defines a Rain-Call-native boundary instead.
 
 | Item | Redis Lua 5.1 | Rain-Call |
 |---|---|---|
@@ -193,6 +220,81 @@ commands marked PUBSUB
 
 Command policy is enforced before Redis command execution.
 
+## Sandbox Policy
+
+`RAIN.FALL` runs user-supplied Lua source. Moonquakes is a neutral Lua 5.4 runtime, so the Rain-Call host is responsible for selecting which Lua 5.4 standard library surface is exposed inside `RAIN.FALL`.
+
+The `mq_` C API is treated as frozen at Lua 5.4 semantics. The policy below is the Rain-Call decision about what the `RAIN.FALL` body can reach.
+
+### Allowed
+
+Exposed unchanged:
+
+```text
+string.*           (full)
+table.*            (full)
+math.*             (except random, randomseed)
+utf8.*             (full)
+coroutine.*        (full)
+string.pack, string.unpack, string.packsize
+table.move
+collectgarbage("collect"), collectgarbage("count")
+assert, error, pcall, xpcall
+ipairs, pairs, next, select, type
+tostring, tonumber
+setmetatable, getmetatable
+rawget, rawset, rawequal, rawlen
+_G, _VERSION
+<close>, <const>, __close and other metamethods
+```
+
+### Host-provided substitutes
+
+Native Lua functions are removed and replaced by Rain-Call host capabilities:
+
+```text
+print                                  -> RAIN.LOG(level, msg)
+math.random, math.randomseed           -> Lua API unchanged, but seeded
+                                          deterministically at RAIN.FALL entry
+os.time, os.clock, os.date, os.difftime -> RAIN.TIME() returning {sec, usec},
+                                          matching the Redis TIME command
+```
+
+### Denied
+
+The corresponding globals are set to `nil` after stdlib initialization:
+
+```text
+io.*                  (file I/O)
+os.execute, os.exit, os.remove, os.rename, os.tmpname,
+os.getenv, os.setlocale
+debug.*               (introspection, hook installation)
+package.*             (loadlib, path, cpath, preload, searchers)
+require
+loadfile, dofile
+load, loadstring
+collectgarbage("stop" | "restart" | "step" | "setpause" |
+               "setstepmul" | "isrunning" | "generational" |
+               "incremental")
+warn
+string.dump
+bit32                 (not shipped; Lua 5.4 has native bitwise operators)
+cjson, cmsgpack       (not shipped in v0; revisit after Phase V)
+```
+
+### Rationale
+
+```text
+no file system         io.*, os.execute / remove / rename, loadfile, dofile
+no OS process control  os.exit, os.execute, os.getenv, os.setlocale
+no foreign code load   package.*, require, load, loadstring, string.dump
+no sandbox escape      debug.*, collectgarbage modes
+no nondeterminism      random and time routed through host APIs
+no incidental output   print routed through RAIN.LOG; warn denied
+```
+
+Redis state is the only authoritative side-effect surface for `RAIN.FALL`. Capabilities that bypass Redis state are out of scope.
+
 ## Open Questions
 
 These are intentionally not fixed yet:
@@ -203,6 +305,7 @@ These are intentionally not fixed yet:
 - Should RESP3 attributes be preserved separately instead of represented as array-like data?
 - Should RESP3 push replies be accepted through `RAIN.CALL`, ignored, or rejected?
 - Should a future `RAIN.PCALL` return Redis errors as structured values?
+- How should `RAIN.FALL` propagate to AOF and replication: body propagation, effects propagation, or undefined for now?
 
 ## Current Bias
 
